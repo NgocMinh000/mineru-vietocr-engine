@@ -1,0 +1,92 @@
+"""Bounded source preview in an isolated process, independent of OCR outputs."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+
+def docx_text(source: Path) -> dict:
+    with zipfile.ZipFile(source) as archive:
+        members = archive.infolist()
+        rich_preview = (source.stat().st_size <= 32 * 1024 * 1024 and len(members) <= 10000
+                        and sum(member.file_size for member in members) <= 64 * 1024 * 1024
+                        and all(not member.flag_bits & 1 for member in members))
+        info = archive.getinfo("word/document.xml")
+        if info.file_size > 32 * 1024 * 1024:
+            raise ValueError("DOCX XML quá lớn để xem trước.")
+        xml = archive.read(info)
+    if b"<!DOCTYPE" in xml.upper() or b"<!ENTITY" in xml.upper():
+        raise ValueError("DOCX XML không hợp lệ.")
+    root = ET.fromstring(xml)
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    lines = []
+    length = 0
+    truncated = False
+    for paragraph in root.findall(".//w:body//w:p", ns):
+        text = "".join(node.text or "" for node in paragraph.findall(".//w:t", ns))
+        length += len(text)
+        if length > 1_000_000:
+            truncated = True
+            break
+        lines.append(text)
+    return dict(kind="docx", text="\n\n".join(lines), truncated=truncated, rich_preview=rich_preview)
+
+
+def preview(source: Path, output: Path, page_number: int | None):
+    if source.suffix == ".docx":
+        output.write_text(json.dumps(docx_text(source), ensure_ascii=False), encoding="utf-8")
+        return
+    import pypdfium2 as pdfium
+    document = pdfium.PdfDocument(source)
+    try:
+        count = len(document)
+        if not 0 < count <= 200:
+            raise ValueError("PDF phải có từ 1 đến 200 trang.")
+        if page_number is None:
+            sizes = []
+            for index in range(count):
+                page = document[index]
+                try:
+                    sizes.append(list(page.get_size()))
+                finally:
+                    page.close()
+            output.write_text(json.dumps(dict(kind="pdf", pages=count, sizes=sizes)), encoding="utf-8")
+            return
+        if not 1 <= page_number <= count:
+            raise ValueError("Trang không tồn tại.")
+        page = document[page_number - 1]
+        try:
+            width, height = page.get_size()
+            if not all(math.isfinite(n) and n > 0 for n in (width, height)):
+                raise ValueError("Kích thước trang không hợp lệ.")
+            if shutil.which("pdftoppm"):
+                result = subprocess.run(["pdftoppm", "-f", str(page_number), "-l", str(page_number),
+                                         "-singlefile", "-scale-to", "1600", "-png", str(source)],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=True)
+                output.write_bytes(result.stdout)
+            else:
+                # Portable bundle fallback: no system Poppler installation required.
+                bitmap = page.render(scale=1600 / max(width, height))
+                try:
+                    bitmap.to_pil().save(output, format="PNG")
+                finally:
+                    bitmap.close()
+        finally:
+            page.close()
+    finally:
+        document.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--page", type=int)
+    args = parser.parse_args()
+    preview(args.source, args.output, args.page)

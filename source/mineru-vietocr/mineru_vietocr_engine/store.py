@@ -1,0 +1,169 @@
+"""Durable local scheduler for a single GPU engine instance (SQLite WAL)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+
+class Conflict(Exception):
+    pass
+
+
+class Full(Exception):
+    pass
+
+
+class Store:
+    def __init__(self, data: Path):
+        self.data = Path(data)
+        self.data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path = self.data / "engine.sqlite3"
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE NOT NULL,
+                    fingerprint TEXT NOT NULL, document_id TEXT NOT NULL,
+                    filename TEXT NOT NULL, suffix TEXT NOT NULL, size INTEGER NOT NULL,
+                    input_sha256 TEXT NOT NULL, parse_method TEXT NOT NULL, inspection INTEGER NOT NULL,
+                    status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0,
+                    worker_id TEXT, lease_until REAL, result_path TEXT, manifest TEXT,
+                    error TEXT, error_code TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                    started_at REAL, finished_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS queue ON jobs(status,created_at);
+                CREATE TABLE IF NOT EXISTS worker (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    id TEXT, status TEXT, heartbeat REAL, details TEXT
+                );
+                PRAGMA user_version=1;
+            """)
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
+        db.execute("PRAGMA synchronous=FULL")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def job(row):
+        if row is None:
+            return None
+        value = dict(row)
+        value["inspection"] = bool(value["inspection"])
+        value["manifest"] = json.loads(value["manifest"]) if value["manifest"] else None
+        return value
+
+    def get(self, job_id):
+        with self.connect() as db:
+            return self.job(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+    def list(self, limit=100, offset=0):
+        with self.connect() as db:
+            return [self.job(row) for row in db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset))]
+
+    def counts(self):
+        with self.connect() as db:
+            return {row["status"]: row["n"] for row in db.execute("SELECT status,count(*) AS n FROM jobs GROUP BY status")}
+
+    def create(self, job, key, fingerprint, max_pending):
+        now = time.time()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
+            if previous:
+                if previous["fingerprint"] != fingerprint:
+                    raise Conflict("Idempotency-Key already used with a different document/options")
+                return self.job(previous), False
+            pending = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','processing','storing')").fetchone()[0]
+            if pending >= max_pending:
+                raise Full("Engine queue is full")
+            fields = ("id", "document_id", "filename", "suffix", "size", "input_sha256", "parse_method", "inspection")
+            db.execute("INSERT INTO jobs (" + ",".join(fields) + ",idempotency_key,fingerprint,status,created_at,updated_at) VALUES (" + ",".join("?" for _ in range(13)) + ")",
+                       tuple(job[k] for k in fields) + (key, fingerprint, "queued", now, now))
+            return self.job(db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()), True
+
+    def claim(self, worker_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            if row is None:
+                return None
+            now = time.time()
+            db.execute("UPDATE jobs SET status='processing', attempt=attempt+1,worker_id=?,lease_until=?,started_at=?,updated_at=?,error=NULL,error_code=NULL WHERE id=? AND status='queued'",
+                       (worker_id, now + 60, now, now, row[0]))
+            return self.job(db.execute("SELECT * FROM jobs WHERE id=?", (row[0],)).fetchone())
+
+    def heartbeat(self, worker_id, status, details):
+        now = time.time()
+        with self.connect() as db:
+            db.execute("INSERT INTO worker VALUES (1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET id=excluded.id,status=excluded.status,heartbeat=excluded.heartbeat,details=excluded.details",
+                       (worker_id, status, now, json.dumps(details, ensure_ascii=False)))
+            db.execute("UPDATE jobs SET lease_until=? WHERE worker_id=? AND status IN ('processing','storing')", (now + 60, worker_id))
+
+    def worker(self):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM worker WHERE singleton=1").fetchone()
+            if row is None:
+                return {"status": "starting", "heartbeat": 0, "details": {}}
+            value = dict(row)
+            value["details"] = json.loads(value["details"] or "{}")
+            return value
+
+    def finish(self, job_id, worker_id, *, status, manifest=None, result_path=None, code=None, error=None):
+        now = time.time()
+        with self.connect() as db:
+            count = db.execute("UPDATE jobs SET status=?,manifest=?,result_path=?,error_code=?,error=?,finished_at=?,updated_at=?,lease_until=NULL WHERE id=? AND worker_id=? AND status IN ('processing','storing')",
+                               (status, json.dumps(manifest, ensure_ascii=False) if manifest else None, result_path,
+                                code, error, None if status == "queued" else now, now, job_id, worker_id)).rowcount
+            if count != 1:
+                raise Conflict("Worker no longer owns this job")
+
+    def storing(self, job_id, worker_id):
+        with self.connect() as db:
+            if db.execute("UPDATE jobs SET status='storing',updated_at=? WHERE id=? AND worker_id=? AND status='processing'", (time.time(), job_id, worker_id)).rowcount != 1:
+                raise Conflict("Worker no longer owns this job")
+
+    def cancel(self, job_id):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            if row[0] not in {"queued", "canceled"}:
+                raise Conflict("Only queued jobs can be canceled")
+            db.execute("UPDATE jobs SET status='canceled',finished_at=?,updated_at=? WHERE id=?", (time.time(), time.time(), job_id))
+            return self.job(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+    def recover(self, *, expired_only=False, timeout_job=None):
+        """Called only after the supervisor confirmed the old GPU worker is dead."""
+        recovered = []
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            query = "SELECT * FROM jobs WHERE status IN ('processing','storing')"
+            params = ()
+            if expired_only:
+                query += " AND lease_until < ?"
+                params = (time.time(),)
+            for row in db.execute(query, params).fetchall():
+                timed_out = row["id"] == timeout_job
+                status = "failed" if row["attempt"] >= 2 or timed_out else "queued"
+                code = "JOB_TIMEOUT" if timed_out else "WORKER_LOST"
+                db.execute("UPDATE jobs SET status=?,worker_id=NULL,lease_until=NULL,error_code=?,error=?,updated_at=?,finished_at=? WHERE id=?",
+                           (status, code, "GPU worker interrupted; retry scheduled" if status == "queued" else "GPU worker interrupted",
+                            time.time(), time.time() if status == "failed" else None, row["id"]))
+                recovered.append(row["id"])
+        return recovered
+
+    def running(self):
+        with self.connect() as db:
+            return self.job(db.execute("SELECT * FROM jobs WHERE status IN ('processing','storing') LIMIT 1").fetchone())

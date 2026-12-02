@@ -1,0 +1,225 @@
+"""Contract/security/recovery tests without a GPU or external storage."""
+import hashlib
+import json
+import time
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mineru_vietocr_engine import cli
+from mineru_vietocr_engine.runtime import DocumentEngine
+from mineru_vietocr_engine.server import create_app
+from mineru_vietocr_engine.settings import Settings
+from mineru_vietocr_engine.store import Conflict, Full, Store
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(tmp_path / "bundle", tmp_path / "data", allowed_hosts=("testserver",), max_bytes=32)
+
+
+@pytest.fixture
+def client(settings):
+    app = create_app(settings, supervise=False)
+    app.state.store.heartbeat("test", "ready", {"worker_pid": 123})
+    with TestClient(app) as instance:
+        yield instance
+
+
+def submit(client, content="Tiếng Việt".encode(), key="document-1", **params):
+    return client.post("/v1/ocr/jobs", params={"filename": "test.txt", **params}, content=content,
+                       headers={"Idempotency-Key": key, "Content-Type": "application/octet-stream"})
+
+
+def test_no_auth_origin_host(settings):
+    app = create_app(settings, supervise=False)
+    with TestClient(app) as c:
+        assert c.get("/health/live").status_code == 200
+        assert c.get("/health/ready").status_code == 503
+        assert c.get("/v1/models").status_code == 200
+        assert c.get("/v1/models", headers={"Host": "evil.example"}).status_code == 400
+        assert c.get("/auth/session").status_code == 404
+        app.state.store.heartbeat("test", "ready", {})
+        assert c.post("/v1/ocr/jobs?filename=x.txt", content=b"x", headers={"Idempotency-Key": "one", "Origin": "https://evil.example"}).status_code == 403
+        assert c.post("/v1/ocr/jobs?filename=x.txt", content=b"x", headers={"Idempotency-Key": "one", "Origin": "http://testserver"}).status_code == 202
+        assert "sandbox allow-scripts" in c.get("/docx-viewer.html").headers["content-security-policy"]
+
+
+def test_proxy_origin(settings):
+    app = create_app(replace(settings, public_origin="https://ocr.example"), supervise=False)
+    app.state.store.heartbeat("test", "ready", {})
+    with TestClient(app) as c:
+        headers = {"Origin": "https://ocr.example", "Idempotency-Key": "one"}
+        assert c.post("/v1/ocr/jobs?filename=x.txt", content=b"x", headers=headers).status_code == 202
+        headers["Origin"] = "https://other.example"
+        assert c.post("/v1/ocr/jobs?filename=x.txt", content=b"x", headers=headers).status_code == 403
+
+
+def test_upload_idempotency_and_cancel(client, settings):
+    first = submit(client)
+    assert first.status_code == 202
+    job = first.json()
+    assert job["status"] == "queued" and "idempotency_key" not in job and "worker_id" not in job
+    repeated = submit(client)
+    assert repeated.status_code == 200 and repeated.json()["job_id"] == job["job_id"]
+    assert submit(client, b"changed").status_code == 409
+    assert submit(client, parse_method="ocr").status_code == 409
+    assert len(list((settings.data / "jobs").iterdir())) == 1
+    assert client.get(job["result_url"]).status_code == 409
+    assert client.post(job["status_url"] + "/cancel").json()["status"] == "canceled"
+    assert client.post(job["status_url"] + "/cancel").status_code == 200
+    assert client.get("/api/jobs").json()[0]["id"] == job["job_id"]
+    assert Store(settings.data).get(job["job_id"])["status"] == "canceled"
+
+
+def test_validation_and_capacity(client, settings):
+    assert submit(client, b"").status_code == 400
+    assert submit(client, b"x" * 33).status_code == 413
+    assert submit(client, filename="../test.txt").status_code == 400
+    assert submit(client, filename="x.doc").status_code == 415
+    assert submit(client, parse_method="bad").status_code == 400
+    assert client.post("/v1/ocr/jobs?filename=x.txt", content=b"x").status_code == 400
+    assert not list((settings.data / "jobs").iterdir())
+    for n in range(settings.max_pending):
+        assert submit(client, key=f"key-{n}").status_code == 202
+    assert submit(client, key="full").status_code == 429
+    assert submit(client, key="key-0").status_code == 200
+    Store(settings.data).heartbeat("test", "unavailable", {})
+    assert submit(client, key="not-ready").status_code == 503
+
+
+def test_claim_cancel_recovery_atomic(client, settings):
+    job = submit(client).json()
+    store = Store(settings.data)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(store.claim, ("a", "b", "c", "d")))
+    owner = next(j for j in claimed if j)
+    assert sum(j is not None for j in claimed) == 1
+    assert client.post(job["status_url"] + "/cancel").status_code == 409
+    with pytest.raises(Conflict):
+        store.finish(job["id"], "wrong", status="completed")
+    assert store.recover(expired_only=True) == []
+    store.recover()  # caller confirmed worker death
+    assert store.get(job["id"])["status"] == "queued"
+    claimed = store.claim("new")
+    assert claimed["attempt"] == 2
+    store.recover()
+    assert store.get(job["id"])["status"] == "failed"
+    assert store.get(job["id"])["error_code"] == "WORKER_LOST"
+
+
+def test_artifact_result_and_path_boundary(client, settings):
+    job = submit(client).json()
+    store = Store(settings.data)
+    store.claim("test")
+    result = settings.data / "jobs" / job["id"] / "attempt-1/result"
+    result.mkdir(parents=True)
+    (result / "document.md").write_text("Tiếng Việt", encoding="utf-8")
+    (result / "content_list.json").write_text('[]')
+    manifest = dict(processor="text_passthrough", artifacts={name: dict(sha256=cli.sha256_file(result / name), size=(result / name).stat().st_size)
+                                                           for name in ("document.md", "content_list.json")})
+    (result / "manifest.json").write_text(json.dumps(manifest))
+    store.storing(job["id"], "test")
+    assert client.get(job["result_url"]).status_code == 409
+    store.finish(job["id"], "test", status="completed", manifest=manifest, result_path=result.relative_to(settings.data).as_posix())
+    response = client.get(job["result_url"]).json()
+    assert response["markdown"] == "Tiếng Việt" and response["schema_version"] == 1
+    assert response["manifest_sha256"] == cli.sha256_file(result / "manifest.json")
+    for artifact in response["artifacts"]:
+        data = client.get(artifact["url"]).content
+        assert hashlib.sha256(data).hexdigest() == artifact["sha256"]
+    assert "markdown" not in client.get(job["result_url"] + "?include_content=false").json()
+    assert client.get(job["status_url"] + "/artifacts/engine.log").status_code == 404
+    assert client.get(job["status_url"] + "/artifacts/%2e%2e%2fsource.txt").status_code == 404
+    (result / "document.md").unlink()
+    (result / "document.md").symlink_to(result / "content_list.json")
+    assert client.get(job["status_url"] + "/artifacts/document.md").status_code == 404
+    assert client.get("/v1/ocr/jobs/not-an-id").status_code == 404
+
+
+def test_openapi_and_metrics(client):
+    schema = client.get("/openapi.json").json()
+    post = schema["paths"]["/v1/ocr/jobs"]["post"]
+    assert "security" not in post and "securitySchemes" not in schema.get("components", {})
+    assert any(p["name"] == "Idempotency-Key" and p["required"] for p in post["parameters"])
+    assert "application/octet-stream" in post["requestBody"]["content"]
+    assert "ocr_engine_ready 1" in client.get("/metrics").text
+    assert client.get("/").status_code == 200
+
+
+def test_runtime_txt_checksum_and_nfc(settings):
+    engine = DocumentEngine.__new__(DocumentEngine)
+    engine.settings = settings
+    engine.details = lambda: {"model_instance_id": "unchanged"}
+    settings.data.mkdir()
+    source = settings.data / "source.txt"
+    source.write_bytes("Vie\u0323\u0302t Nam\r\n".encode())
+    stored = []
+    destination = settings.data / "result"
+    manifest = engine.process(source, destination, storing=lambda: stored.append(True))
+    assert stored == [True]
+    assert (destination / "document.md").read_text() == "Việt Nam\n"
+    assert manifest["processor"] == "text_passthrough" and manifest["parse_method"] is None
+    assert manifest["artifacts"]["document.md"]["sha256"] == cli.sha256_file(destination / "document.md")
+    assert json.loads((destination / "manifest.json").read_text()) == manifest
+    with pytest.raises(FileExistsError):
+        engine.process(source, destination)
+
+
+def test_settings_validation(settings):
+    with pytest.raises(ValueError):
+        replace(settings, max_pending=0)
+    with pytest.raises(ValueError):
+        replace(settings, public_origin="https://ocr.example/path")
+    with pytest.raises(ValueError):
+        replace(settings, device="cpu")
+
+
+def test_pipeline_is_called_once_per_document(settings, monkeypatch):
+    engine = DocumentEngine.__new__(DocumentEngine)
+    engine.settings = settings
+    engine.details = lambda: {"model_instance_id": "same"}
+    engine.read_fn = lambda path, **_: path.read_bytes()
+    settings.data.mkdir()
+    source = settings.data / "file.pdf"
+    source.write_bytes(b"fixture")
+    monkeypatch.setattr(cli, "_validate_input", lambda *args: ".pdf")
+    calls = []
+    def parse(**options):
+        calls.append(options)
+        from pathlib import Path
+        raw = Path(options["output_dir"]) / "document/ocr"
+        raw.mkdir(parents=True)
+        (raw / "document.md").write_text("Tiếng Việt", encoding="utf-8")
+        (raw / "document_content_list.json").write_text("[]")
+    engine.do_parse = parse
+    manifest = engine.process(source, settings.data / "result", parse_method="ocr")
+    assert len(calls) == 1
+    options = calls[0]
+    assert options["backend"] == "pipeline" and options["p_lang_list"] == ["vi"]
+    assert options["pdf_bytes_list"] == [b"fixture"] and options["parse_method"] == "ocr"
+    assert options["table_enable"] is True and options["formula_enable"] is True
+    assert options["f_draw_layout_bbox"] is False and options["f_dump_orig_pdf"] is False
+    assert manifest["processor"] == "mineru_pipeline"
+
+
+def test_failed_warmup_blocks_readiness(settings):
+    engine = DocumentEngine.__new__(DocumentEngine)
+    engine.settings = settings
+    settings.data.mkdir()
+    expected = settings.bundle / "examples/expected/mineru_vi_test.md"
+    expected.parent.mkdir(parents=True)
+    expected.write_text("một\nhai\nba\nbốn\nnăm\n", encoding="utf-8")
+    def wrong(source, destination, **kwargs):
+        destination.mkdir()
+        (destination / "document.md").write_text("sai")
+    engine.process = wrong
+    with pytest.raises(RuntimeError, match="5/5"):
+        engine.warmup()
+
+
+def test_api_import_does_not_load_torch():
+    subprocess.run([sys.executable, "-c", "import sys; import mineru_vietocr_engine.server; assert 'torch' not in sys.modules"], check=True)

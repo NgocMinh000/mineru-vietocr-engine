@@ -1,0 +1,31 @@
+"""Launch the document-serving API and its resident GPU worker (Linux only)."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle-root", default=os.getenv("OCR_ENGINE_BUNDLE", "."))
+    parser.add_argument("--data-dir", default=os.getenv("OCR_ENGINE_DATA", "./engine-data"))
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    os.environ["OCR_ENGINE_BUNDLE"] = str(Path(args.bundle_root).resolve())
+    os.environ["OCR_ENGINE_DATA"] = str(Path(args.data_dir).resolve())
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    from .settings import Settings
+    settings = Settings.from_env()
+    import uvicorn
+    from .server import create_app
+    # Multiple API processes/reload could spawn multiple GPU workers. Intentionally fixed to one.
+    uvicorn.run(create_app(settings), host=args.host, port=args.port, workers=1, proxy_headers=False,
+                timeout_keep_alive=5, limit_concurrency=64, access_log=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

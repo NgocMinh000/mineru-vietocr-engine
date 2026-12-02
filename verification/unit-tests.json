@@ -1,0 +1,16 @@
+{
+  "status": "passed",
+  "returncode": 0,
+  "elapsed_seconds": 4.727,
+  "test_files": [
+    "tests/test_engine_server.py",
+    "tests/test_portable_engine.py",
+    "tests/test_web_demo.py",
+    "tests/test_vietocr_recognizer.py",
+    "tests/test_benchmark_vietocr.py"
+  ],
+  "log": "unit-tests.txt",
+  "gpu_ocr_exercised": false,
+  "fresh_offline_install": false,
+  "web_started": false
+}

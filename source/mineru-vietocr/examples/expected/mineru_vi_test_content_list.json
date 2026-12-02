@@ -1,0 +1,57 @@
+[
+    {
+        "type": "text",
+        "text": "KIỂM THỬ OCR TIẾNG VIỆT",
+        "bbox": [
+            35,
+            66,
+            507,
+            216
+        ],
+        "page_idx": 0
+    },
+    {
+        "type": "text",
+        "text": "Cộng hòa xã hội chủ nghĩa Việt Nam",
+        "bbox": [
+            35,
+            250,
+            517,
+            355
+        ],
+        "page_idx": 0
+    },
+    {
+        "type": "text",
+        "text": "Mã số thuế: 0312345678",
+        "bbox": [
+            35,
+            411,
+            371,
+            505
+        ],
+        "page_idx": 0
+    },
+    {
+        "type": "text",
+        "text": "Địa chỉ: 12 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh",
+        "bbox": [
+            33,
+            566,
+            670,
+            677
+        ],
+        "page_idx": 0
+    },
+    {
+        "type": "text",
+        "text": "Tổng tiền thanh toán: 1.250.000 đồng",
+        "bbox": [
+            35,
+            727,
+            539,
+            833
+        ],
+        "page_idx": 0
+    }
+]

@@ -1,0 +1,51 @@
+# Template for pbcquoc/vietocr 0.3.13 Trainer.
+# Replace dataset paths; never point train/validation at Stage 6 test or Golden v1.
+vocab: 'aAàÀảẢãÃáÁạẠăĂằẰẳẲẵẴắẮặẶâÂầẦẩẨẫẪấẤậẬbBcCdDđĐeEèÈẻẺẽẼéÉẹẸêÊềỀểỂễỄếẾệỆfFgGhHiIìÌỉỈĩĨíÍịỊjJkKlLmMnNoOòÒỏỎõÕóÓọỌôÔồỒổỔỗỖốỐộỘơƠờỜởỞỡỠớỚợỢpPqQrRsStTuUùÙủỦũŨúÚụỤưƯừỪửỬữỮứỨựỰvVwWxXyYỳỲỷỶỹỸýÝỵỴzZ0123456789!"#$%&''()*+,-./:;<=>?@[\]^_`{|}~ '
+device: cuda:0
+seq_modeling: transformer
+transformer:
+  d_model: 256
+  nhead: 8
+  num_encoder_layers: 6
+  num_decoder_layers: 6
+  dim_feedforward: 2048
+  max_seq_length: 1024
+  pos_dropout: 0.1
+  trans_dropout: 0.1
+cnn:
+  pretrained: false
+  ss: [[2, 2], [2, 2], [2, 1], [2, 1], [1, 1]]
+  ks: [[2, 2], [2, 2], [2, 1], [2, 1], [1, 1]]
+  hidden: 256
+backbone: vgg19_bn
+dataset:
+  name: mineru_vi_domain
+  data_root: /path/to/exported/vietocr_dataset
+  train_annotation: train.txt
+  valid_annotation: validation.txt
+  image_height: 32
+  image_min_width: 32
+  image_max_width: 512
+dataloader:
+  num_workers: 3
+  pin_memory: true
+aug:
+  image_aug: true
+  masked_language_model: true
+optimizer:
+  max_lr: 0.0001
+  pct_start: 0.1
+trainer:
+  batch_size: 16
+  print_every: 100
+  valid_every: 500
+  iters: 10000
+  export: ./weights/vgg_transformer_domain.pth
+  checkpoint: ./checkpoints/vgg_transformer_domain_checkpoint.pth
+  log: ./logs/vgg_transformer_domain.log
+  metrics: null
+predictor:
+  beamsearch: false
+quiet: false
+pretrain: /absolute/path/to/vgg_transformer.pth
+weights: ./weights/vgg_transformer_domain.pth

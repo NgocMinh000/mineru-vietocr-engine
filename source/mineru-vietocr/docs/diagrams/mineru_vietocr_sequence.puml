@@ -1,0 +1,52 @@
+@startuml
+title MinerU VietOCR - Recognition sequence
+
+skinparam backgroundColor #FAFAFA
+skinparam shadowing false
+skinparam sequence {
+  ArrowColor #374151
+  LifeLineBorderColor #64748B
+  ParticipantBackgroundColor white
+}
+
+actor User
+participant "CLI/API" as CLI
+participant "AtomModelSingleton" as Factory
+participant "Layout model" as Layout
+participant "Paddle detector" as Det
+participant "Crop/rotate" as Crop
+participant "VietOCR adapter" as Adapter
+participant "VietOCR Predictor" as Rec
+participant "Table/layout merge" as Merge
+participant "Output writer" as Writer
+
+User -> CLI : submit PDF/image, lang=vi
+CLI -> Factory : request OCR(lang=vi)
+Factory -> Factory : backend=vietocr\ndetector_lang=ch
+Factory -> Adapter : load bundled config\nload external checkpoint
+Factory -> Det : load detector only
+
+loop each page / processing window
+  CLI -> Layout : analyze page
+  Layout --> CLI : blocks + formulas + tables
+  CLI -> Det : detect text regions
+  Det --> CLI : ordered polygons
+  CLI -> Crop : perspective crop / rotate
+  Crop --> Adapter : list of line crops
+  Adapter -> Adapter : BGR/BGRA/gray -> RGB\nsplit by batch_size
+  Adapter -> Rec : predict_batch(crops)
+  Rec --> Adapter : text[] + probability[]
+  Adapter -> Adapter : validate cardinality\nNFC + clamp scores
+  Adapter --> Merge : (text, score)[] in input order
+  Layout --> Merge : layout/table metadata
+end
+
+Merge -> Writer : structured page result
+Writer --> User : Markdown + JSON + PDF artifacts
+
+alt rollback / non-Vietnamese route
+  CLI -> Factory : lang=ch, backend=paddle
+  Factory -> Det : detector + Paddle recognizer
+end
+
+@enduml

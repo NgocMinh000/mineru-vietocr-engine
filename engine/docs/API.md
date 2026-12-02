@@ -1,0 +1,78 @@
+# API contract v1
+
+**Không yêu cầu token hoặc đăng nhập**, theo cấu hình được người dùng chọn.
+Chỉ triển khai trong localhost/mạng nội bộ tin cậy; không có tenant/user ACL.
+Readiness chỉ trả ready/unavailable.
+OpenAPI tại `/openapi.json`; `/docs` dùng CDN nên cần mạng cho giao diện Swagger,
+engine/web-demo vẫn hoạt động offline. Đây là document API, không chat completion.
+
+## Upload
+
+`POST /v1/ocr/jobs?filename=file.pdf&document_id=123&parse_method=auto&inspection=false`
+
+Body **binary nguyên file**, Content-Type application/octet-stream; không JSON,
+không multipart và không URL/MinIO key. `Idempotency-Key` bắt buộc 1–200 ASCII
+không khoảng trắng. Cùng key/file/options trả job cũ HTTP 200, khác payload 409.
+HTTP 202 và Location/status_url/result_url khi tạo mới. Khi upload timeout hoặc
+mất phản hồi, gửi lại cùng key; không tạo key mới tùy tiện. filename/document_id
+được dùng như metadata, không làm đường dẫn trên server.
+
+`parse_method`: auto hoặc ocr. Mặc định PDF auto; ảnh luôn ocr. DOCX/PPTX/XLSX
+luôn Office native; TXT UTF-8/BOM passthrough NFC/newline. Table/formula bật,
+lang vi/checkpoint cố định; caller không đổi model. `inspection=true` lưu
+layout/span PDF và crop/index phục vụ đối chiếu; mặc định API false, web true.
+Inspection không thay output/thuật toán OCR, giới hạn crop 1.000 ảnh / 64 MiB.
+
+Hỗ trợ PDF, PNG/JPEG/JPG/JP2/WebP/GIF/BMP/TIFF/TIF, DOCX/PPTX/XLSX, TXT.
+Không DOC/PPT/XLS/RTF/ODT; không Office conversion qua LibreOffice.
+Giới hạn: 250 MiB, PDF 200 trang, ảnh 80 megapixel, ảnh nhiều frame bị từ chối.
+Office ZIP tối đa 10.000 entry, giải nén 1 GiB, ratio 1000, không encrypted.
+Không OCR lại ảnh nhúng Office. Input hỏng được nhận job rồi fail INVALID_INPUT
+hoặc ENGINE_ERROR; quá dung lượng/extension bị từ chối ngay.
+
+## Truy vấn và hủy
+
+- `GET /v1/models`: model/capabilities cố định.
+- `GET /v1/ocr/jobs?limit=100&offset=0`: lịch sử engine (không tenant).
+- `GET /v1/ocr/jobs/{id}`: trạng thái, metadata, attempt/error, manifest khi completed.
+- `POST /v1/ocr/jobs/{id}/cancel`: queued mới hủy được; processing/storing/completed
+  trả 409. Cancel lặp lại canceled trả 200. Không giết GPU giữa OCR.
+- `GET /v1/ocr/jobs/{id}/log`: 16 KB log cuối.
+
+Trạng thái: queued → processing → storing → completed; lỗi → failed;
+queued → canceled. `storing` chỉ hoàn thiện file output cục bộ, không upload hệ
+thống lưu trữ. Worker chết/OOM được khởi động lại và retry **một lần**, có thể
+thấy processing → queued. Timeout 60 phút fail JOB_TIMEOUT, không retry vô hạn.
+Client polling 2–5 giây; không có page progress hoặc completion webhook/event.
+
+## Kết quả
+
+`GET /v1/ocr/jobs/{id}/result` trả 409 khi chưa completed. Response schema_version=1:
+job_id/document_id/processor/status, markdown, content_list, manifest,
+manifest_sha256, manifest_url và artifacts[{name,size,sha256,url}].
+URL **tương đối**; client ghép với base URL engine đã cấu hình, không cần Bearer.
+`include_content=false` chỉ lấy manifest/artifact metadata; dùng cho kết quả lớn
+(inline markdown+content_list giới hạn 32 MiB; quá trả 413).
+
+`GET /v1/ocr/jobs/{id}/artifacts/{name}?download=true` cho tên trong manifest:
+document.md, content_list.json, content_list_v2.json nếu MinerU tạo, images/*,
+inspection/* nếu bật, manifest.json. Không cho arbitrary filesystem path.
+Manifest chứa source SHA256, processor, parse_method thực tế, checkpoint SHA,
+MinerU/VietOCR/Torch, GPU worker PID/model_instance_id, thời gian và SHA/size từng
+artifact. Manifest upload/download không tự lưu vào hệ thống khác; caller tự xử lý.
+
+Kiểm tra SHA256/size sau tải artifact. Manifest là completion marker, không có
+manifest “completed” cho OCR lỗi. Kết quả UTF-8 NFC; giữ cấu trúc nội dung MinerU,
+không sửa dấu tiếng Việt bằng heuristic.
+
+## HTTP / error_code
+
+400 metadata/key/method/empty sai; 403 Origin sai;
+409 idempotency conflict/cancel conflict/result chưa xong;
+413 input hoặc inline output quá lớn; 415 extension không hỗ trợ;
+429 pending ≥32 hoặc ≥4 upload đồng thời; 503 warmup/worker chưa ready;
+507 đĩa trống <2 GiB; 408 upload >300 giây. 404 job/artifact không tồn tại.
+Lỗi job: INVALID_INPUT, SOURCE_CHANGED (checksum input đổi), GPU_OOM,
+ENGINE_ERROR, WORKER_LOST, JOB_TIMEOUT. Không retry lỗi input; lỗi GPU/process
+tối đa hai attempts tổng cộng. Nếu server restart, query cùng job_id trên cùng
+data directory; không mất queue/idempotency khi khởi động lại.

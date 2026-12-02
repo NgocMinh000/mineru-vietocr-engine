@@ -1,0 +1,57 @@
+@startuml
+title MinerU VietOCR - Component and data flow
+
+skinparam backgroundColor #FAFAFA
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam ArrowColor #374151
+skinparam component {
+  BackgroundColor white
+  BorderColor #64748B
+}
+
+actor User
+component "MinerU CLI / API\n-l vi" as Entry
+component "Layout analysis\ntext/table/formula" as Layout
+component "PytorchOCR detector\nch detector weights" as Detector
+component "Box processing\nsort / merge / formula mask" as Box
+component "Crop and rotate\nperspective transform" as Crop
+component "VietOCR adapter\nBGR -> RGB / batching" as Adapter
+component "VietOCR recognizer\nTransformer or Seq2Seq" as VietOCR
+component "Unicode normalization\nNFC + bounded score" as Unicode
+component "Table / layout merge" as Merge
+artifact "Markdown" as Markdown
+artifact "Content-list JSON" as Json
+artifact "Visualization PDFs" as Pdf
+
+User --> Entry : PDF / image
+Entry --> Layout
+Layout --> Detector : candidate regions
+Detector --> Box : polygons
+Box --> Crop : ordered boxes
+Crop --> Adapter : line crops
+Adapter --> VietOCR : width-bucketed batches
+VietOCR --> Adapter : text + confidence
+Adapter --> Unicode
+Unicode --> Merge : same order as boxes
+Layout --> Merge : block/table metadata
+Merge --> Markdown
+Merge --> Json
+Merge --> Pdf
+
+note right of Detector
+  Detector remains Paddle/PytorchOCR.
+  Language vi maps detector route to ch.
+end note
+
+note bottom of VietOCR
+  Config is bundled locally.
+  Checkpoint is external and checksummed.
+end note
+
+note bottom of Pdf
+  Evaluate OCR from raw Markdown/JSON,
+  not from visualization glyphs.
+end note
+
+@enduml

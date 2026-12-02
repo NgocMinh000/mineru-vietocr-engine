@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-09-13T19:45:35+00:00",
+  "manifest": "datasets/golden_v1/annotations/golden_v1_ground_truth.tsv",
+  "manifest_sha256": "ed52fba7e10c57bae52d710e3b2b8b6bff8b308a7ff9217b9840fa86291d337f",
+  "model": {
+    "package": "vietocr",
+    "package_version": "0.3.13",
+    "config_name": "vgg_transformer",
+    "weights": "upstream_pretrained",
+    "device": "cuda:0",
+    "batch_size": 16
+  },
+  "runtime": {
+    "inference_seconds": 74.29151463099993,
+    "lines_per_second": 11.09144165511691
+  },
+  "vietocr": {
+    "samples": 824,
+    "cer": 0.01233294564287125,
+    "wer": 0.043363866692652506,
+    "exact_line_accuracy": 0.6468446601941747,
+    "character_edits": 562,
+    "ground_truth_characters": 45569,
+    "digit_line_exact_accuracy": 0.9753521126760564,
+    "digit_lines": 284,
+    "diacritic_cer": 0.01226953467954346,
+    "diacritic_lines": 823
+  },
+  "baseline": {
+    "samples": 824,
+    "cer": 0.12466808576005618,
+    "wer": 0.5414149288637693,
+    "exact_line_accuracy": 0.019417475728155338,
+    "character_edits": 5681,
+    "ground_truth_characters": 45569,
+    "digit_line_exact_accuracy": 0.9894366197183099,
+    "digit_lines": 284,
+    "diacritic_cer": 0.12469271290605795,
+    "diacritic_lines": 823
+  },
+  "comparison": {
+    "cer_reduction": 0.11233514011718493,
+    "relative_cer_reduction": 0.9010737546206653,
+    "exact_line_accuracy_gain": 0.6274271844660194
+  }
+}
