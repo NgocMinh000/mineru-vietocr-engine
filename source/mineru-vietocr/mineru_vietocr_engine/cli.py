@@ -298,7 +298,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--weights")
     parser.add_argument("--weights-sha256", default=VIETOCR_SHA256)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--window-size", type=int, default=16)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="Check model/checkpoint/GPU before running")

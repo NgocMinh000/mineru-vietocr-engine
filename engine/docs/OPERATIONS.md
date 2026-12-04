@@ -25,12 +25,13 @@ CLI hỗ trợ --host/--port/--bundle-root/--data-dir. Env:
 | OCR_ENGINE_DATA | bundle/engine-data qua bin/serve.sh |
 | OCR_ENGINE_ALLOWED_HOSTS | localhost,127.0.0.1,[::1] |
 | OCR_ENGINE_DEVICE | cuda:0 |
-| OCR_ENGINE_WINDOW_SIZE / BATCH_SIZE | 16 / 16 |
+| OCR_ENGINE_WINDOW_SIZE / BATCH_SIZE | 16 / 64 |
 | OCR_ENGINE_MAX_PENDING | 32 |
 | OCR_ENGINE_JOB_TIMEOUT / STARTUP_TIMEOUT | 3600 / 300 giây |
 | OCR_ENGINE_PUBLIC_ORIGIN | rỗng; exact HTTPS origin khi reverse proxy |
 
-RTX3090 24GB vẫn bắt đầu16/16, tăng chỉ sau benchmark tài liệu thực. `/metrics`
+Batch 64 đã benchmark trên Tesla V100 32GB: kết quả giống hệt batch 16, nhanh hơn
+~1.36 lần, VRAM đỉnh ~3.9GB. Window chỉ tăng sau benchmark tài liệu thực. `/metrics`
 có readiness, jobs theo trạng thái, GPU allocated bytes và diskfree;
 không phải tổng VRAM machine. `/api/health` có phiên bản/PID/model_instance_id để
 kiểm tra worker thường trực. `engine-data/worker.log` chứa startup/error,

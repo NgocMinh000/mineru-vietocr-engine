@@ -35,7 +35,7 @@ Mở http://127.0.0.1:8765; **không token, không đăng nhập** theo yêu c�
 Startup warm-up bắt buộc
 khớp chính xác 5/5 dòng fixture tiếng Việt; `/health/ready` trả 503 trước khi đạt.
 Không chạy Uvicorn `--reload` hoặc nhiều workers, không chạy CLI OCR đồng thời
-với server trên cùng GPU. Mặc định một tiến trình GPU, window/batch 16,
+với server trên cùng GPU. Mặc định một tiến trình GPU, window 16, batch 64,
 beamsearch false, language vi, table/formula true.
 
 Có thể chạy local CLI không API: `./bin/engine.sh run --input /path/file.pdf --output /path/new-result`.

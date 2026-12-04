@@ -12,7 +12,7 @@ class Settings:
     bundle: Path
     data: Path
     device: str = "cuda:0"
-    batch_size: int = 16
+    batch_size: int = 64
     window_size: int = 16
     max_pending: int = 32
     max_bytes: int = 250 * 1024 * 1024
@@ -42,7 +42,7 @@ class Settings:
             bundle=Path(os.getenv("OCR_ENGINE_BUNDLE", ".")).resolve(),
             data=Path(os.getenv("OCR_ENGINE_DATA", "./engine-data")).resolve(),
             device=os.getenv("OCR_ENGINE_DEVICE", "cuda:0"),
-            batch_size=int(os.getenv("OCR_ENGINE_BATCH_SIZE", "16")),
+            batch_size=int(os.getenv("OCR_ENGINE_BATCH_SIZE", "64")),
             window_size=int(os.getenv("OCR_ENGINE_WINDOW_SIZE", "16")),
             max_pending=int(os.getenv("OCR_ENGINE_MAX_PENDING", "32")),
             job_timeout=int(os.getenv("OCR_ENGINE_JOB_TIMEOUT", "3600")),

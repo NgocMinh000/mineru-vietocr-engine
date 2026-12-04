@@ -280,8 +280,8 @@ Không có callback page progress, webhook/event completion hoặc multi-tenant 
 ## 11. Cấu hình và vận hành
 
 Mặc định một GPU process, pre-warm models, document serial; processing window 16,
-VietOCR batch 16, beam search false, device cuda:0. RTX 3090 vẫn bắt đầu 16/16,
-chỉ tăng sau benchmark thực. Không chạy Uvicorn nhiều workers hoặc `--reload`.
+VietOCR batch 64, beam search false, device cuda:0. Batch 64 đã benchmark trên V100:
+kết quả giống hệt batch 16 và nhanh hơn ~1.36 lần; window chỉ tăng sau benchmark thực. Không chạy Uvicorn nhiều workers hoặc `--reload`.
 
 Biến server chính: `OCR_ENGINE_DEVICE`, `OCR_ENGINE_BATCH_SIZE`,
 `OCR_ENGINE_WINDOW_SIZE`, `OCR_ENGINE_DATA`, `OCR_ENGINE_ALLOWED_HOSTS`,

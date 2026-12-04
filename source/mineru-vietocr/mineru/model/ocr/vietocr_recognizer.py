@@ -109,7 +109,7 @@ class VietOCRRecognizer:
         config_name: str = "vgg_transformer",
         weights: str | None = None,
         device: str = "cpu",
-        batch_size: int = 16,
+        batch_size: int = 64,
         beamsearch: bool = False,
         predictor=None,
         config_loader: Callable[[str], dict] | None = None,
@@ -168,7 +168,7 @@ class VietOCRRecognizer:
             config_name=os.getenv("MINERU_VIETOCR_CONFIG", "vgg_transformer").strip(),
             weights=os.getenv("MINERU_VIETOCR_WEIGHTS") or None,
             device=os.getenv("MINERU_VIETOCR_DEVICE", default_device).strip(),
-            batch_size=_env_positive_int("MINERU_VIETOCR_BATCH_SIZE", 16),
+            batch_size=_env_positive_int("MINERU_VIETOCR_BATCH_SIZE", 64),
             beamsearch=_env_bool("MINERU_VIETOCR_BEAMSEARCH", False),
         )
 
