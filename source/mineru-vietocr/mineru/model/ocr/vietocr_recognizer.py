@@ -72,6 +72,30 @@ def _to_pil_rgb(image: np.ndarray | Image.Image) -> Image.Image:
     return Image.fromarray(np.ascontiguousarray(rgb))
 
 
+def _confidence_until_eos(
+    tokens: np.ndarray, token_probs: np.ndarray, *, eos_token: int = 2
+) -> np.ndarray:
+    """Mean top-1 probability of character tokens before each row's first EOS.
+
+    ``tokens``/``token_probs`` are ``(batch, steps)`` with the SOS column first.
+    VietOCR 0.3.13 ``translate`` keeps decoding every row until the *longest*
+    row in the batch emits EOS, then averages probabilities over all of them,
+    including garbage emitted after a row's own EOS.  That lowers the score of
+    short lines batched with long ones (e.g. 0.93 alone vs 0.33 in a batch),
+    and MinerU drops lines scoring below 0.5.  Restricting the mean to tokens
+    before EOS reproduces the score the line gets when decoded on its own.
+    Rows without a character token score 0.0.
+    """
+    steps = tokens.shape[1]
+    is_eos = tokens == eos_token
+    first_eos = np.where(is_eos.any(axis=1), is_eos.argmax(axis=1), steps)
+    before_eos = np.arange(steps)[None, :] < first_eos[:, None]
+    mask = before_eos & (tokens > 3)  # 0 pad, 1 sos, 2 eos, 3 mask
+    counts = mask.sum(axis=1)
+    totals = np.where(mask, token_probs, 0.0).sum(axis=1)
+    return np.divide(totals, counts, out=np.zeros(len(tokens), dtype=float), where=counts > 0)
+
+
 class VietOCRRecognizer:
     """Expose VietOCR as ``TextRecognizer(imgs) -> (results, elapsed)``.
 
@@ -171,6 +195,8 @@ class VietOCRRecognizer:
                 ]
                 texts = [pair[0] for pair in pairs]
                 probabilities = [pair[1] for pair in pairs]
+            elif self._can_decode_directly():
+                texts, probabilities = self._predict_batch_eos_aware(batch)
             else:
                 texts, probabilities = self.predictor.predict_batch(
                     batch, return_prob=True
@@ -189,3 +215,60 @@ class VietOCRRecognizer:
                 tqdm_progress_bar.update(len(batch))
 
         return results, time.perf_counter() - started
+
+    def _can_decode_directly(self) -> bool:
+        return all(hasattr(self.predictor, name) for name in ("model", "vocab", "config"))
+
+    def _predict_batch_eos_aware(
+        self, batch: Sequence[Image.Image], *, max_seq_length: int = 128
+    ) -> tuple[list[str], list[float]]:
+        """Same bucketing and greedy decoding as ``Predictor.predict_batch``.
+
+        Texts are unchanged; only the confidence uses ``_confidence_until_eos``.
+        """
+        import torch
+        from torch.nn.functional import softmax
+        from vietocr.tool.translate import process_input
+
+        model, vocab, config = self.predictor.model, self.predictor.vocab, self.predictor.config
+        dataset = config["dataset"]
+        device = config["device"]
+        sos, eos = vocab.go, vocab.eos
+
+        buckets: dict[int, list[int]] = {}
+        tensors = []
+        for index, image in enumerate(batch):
+            tensor = process_input(
+                image, dataset["image_height"], dataset["image_min_width"], dataset["image_max_width"]
+            )
+            tensors.append(tensor)
+            buckets.setdefault(tensor.shape[-1], []).append(index)
+
+        texts: list[str] = [""] * len(batch)
+        probabilities: list[float] = [0.0] * len(batch)
+        model.eval()
+        with torch.no_grad():
+            for indices in buckets.values():
+                images = torch.cat([tensors[i] for i in indices], 0).to(device)
+                memory = model.transformer.forward_encoder(model.cnn(images))
+                sentence = [[sos] * len(indices)]
+                token_probs = [[1.0] * len(indices)]
+                steps = 0
+                while steps <= max_seq_length and not np.any(
+                    np.asarray(sentence).T == eos, axis=1
+                ).all():
+                    target = torch.LongTensor(sentence).to(device)
+                    output, memory = model.transformer.forward_decoder(target, memory)
+                    # Mirror translate(): top-5 over the full softmax, keep the best.
+                    values, tokens = torch.topk(softmax(output, dim=-1), 5)
+                    values, tokens = values[:, -1, :], tokens[:, -1, :]
+                    token_probs.append(values[:, 0].cpu().tolist())
+                    sentence.append(tokens[:, 0].cpu().tolist())
+                    steps += 1
+                tokens_arr = np.asarray(sentence).T
+                scores = _confidence_until_eos(tokens_arr, np.asarray(token_probs, dtype=float).T, eos_token=eos)
+                decoded = vocab.batch_decode(tokens_arr.tolist())
+                for position, index in enumerate(indices):
+                    texts[index] = decoded[position]
+                    probabilities[index] = float(scores[position])
+        return texts, probabilities
