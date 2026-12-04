@@ -12,11 +12,16 @@ def main(argv=None):
     parser.add_argument("--data-dir", default=os.getenv("OCR_ENGINE_DATA", "./engine-data"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--server-files", action="append", metavar="DIR", default=None,
+                        help="Allow the web UI to browse and OCR files under DIR on this server (repeatable). "
+                             "Overrides OCR_ENGINE_SERVER_FILE_ROOTS.")
     args = parser.parse_args(argv)
     os.umask(0o077)
     os.environ["OCR_ENGINE_BUNDLE"] = str(Path(args.bundle_root).resolve())
     os.environ["OCR_ENGINE_DATA"] = str(Path(args.data_dir).resolve())
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    if args.server_files is not None:
+        os.environ["OCR_ENGINE_SERVER_FILE_ROOTS"] = os.pathsep.join(str(Path(d).expanduser().resolve()) for d in args.server_files)
     from .settings import Settings
     settings = Settings.from_env()
     import uvicorn

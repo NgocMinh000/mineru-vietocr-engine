@@ -32,6 +32,7 @@ cd mineru-vietocr-server-1.0.0-ubuntu24.04-x86_64-cu130
 ```
 
 Mở http://127.0.0.1:8765; **không token, không đăng nhập** theo yêu cầu.
+Thêm `--server-files /thư/mục` để web chọn được file đã nằm sẵn trên server (xem docs/OPERATIONS.md).
 Startup warm-up bắt buộc
 khớp chính xác 5/5 dòng fixture tiếng Việt; `/health/ready` trả 503 trước khi đạt.
 Không chạy Uvicorn `--reload` hoặc nhiều workers, không chạy CLI OCR đồng thời

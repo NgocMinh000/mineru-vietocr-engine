@@ -38,7 +38,32 @@ def docx_text(source: Path) -> dict:
     return dict(kind="docx", text="\n\n".join(lines), truncated=truncated, rich_preview=rich_preview)
 
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".jp2", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+
+
+def image_preview(source: Path, output: Path, page_number: int | None):
+    """Single-page preview, upright like MinerU's images_bytes_to_pdf_bytes (EXIF transpose, first frame)."""
+    from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = 80_000_000
+    with Image.open(source) as opened:
+        image = ImageOps.exif_transpose(opened) or opened
+        width, height = image.size
+        if not (width > 0 and height > 0):
+            raise ValueError("Kích thước ảnh không hợp lệ.")
+        if page_number is None:
+            output.write_text(json.dumps(dict(kind="pdf", source="image", pages=1, sizes=[[width, height]])), encoding="utf-8")
+            return
+        if page_number != 1:
+            raise ValueError("Trang không tồn tại.")
+        image = image.convert("RGB")
+        image.thumbnail((1600, 1600))
+        image.save(output, format="PNG")
+
+
 def preview(source: Path, output: Path, page_number: int | None):
+    if source.suffix.lower() in IMAGE_SUFFIXES:
+        image_preview(source, output, page_number)
+        return
     if source.suffix == ".docx":
         output.write_text(json.dumps(docx_text(source), ensure_ascii=False), encoding="utf-8")
         return

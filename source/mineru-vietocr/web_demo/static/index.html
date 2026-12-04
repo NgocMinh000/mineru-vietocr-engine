@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MinerU · VietOCR: kiểm thử OCR tiếng Việt trên máy cục bộ</title>
-<meta name="description" content="Tải PDF hoặc DOCX lên engine MinerU · VietOCR cục bộ, đối chiếu trang gốc với vùng khoanh và đọc kết quả tiếng Việt.">
+<meta name="description" content="Tải PDF, DOCX hoặc ảnh lên engine MinerU · VietOCR cục bộ, đối chiếu trang gốc với vùng khoanh và đọc kết quả tiếng Việt.">
 <meta name="theme-color" content="#f7f7f5">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230f766e'/%3E%3Cpath d='M6 17V7l6 6 6-6v10' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
@@ -23,13 +23,26 @@
   <aside class="sidebar" aria-label="Tải tài liệu và lịch sử">
     <section class="panel upload-panel" aria-labelledby="upload-heading">
       <h2 id="upload-heading">Tài liệu mới</h2>
+      <div class="segmented" role="tablist" aria-label="Nguồn tài liệu">
+        <button role="tab" id="source-local" class="active" aria-selected="true" aria-controls="dropzone" data-source="local">Máy của bạn</button>
+        <button role="tab" id="source-server" aria-selected="false" aria-controls="server-browser" data-source="server" tabindex="-1">Trên server</button>
+      </div>
+      <div id="server-browser" class="server-browser hidden" role="tabpanel" aria-labelledby="source-server">
+        <form id="server-path-form" class="server-path">
+          <label for="server-path" class="visually-hidden">Đường dẫn thư mục trên server</label>
+          <input id="server-path" type="text" spellcheck="false" autocomplete="off" placeholder="/đường/dẫn/thư-mục">
+          <button class="btn btn--secondary btn--sm" type="submit">Mở</button>
+        </form>
+        <div id="server-list" class="server-list" aria-label="File trên server"></div>
+        <p id="server-selected" class="server-selected">Chưa chọn file.</p>
+      </div>
       <label class="dropzone" id="dropzone" for="file">
         <svg class="dz-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>
-        <strong id="file-title">Kéo thả PDF hoặc DOCX vào đây</strong>
+        <strong id="file-title">Kéo thả PDF, DOCX hoặc ảnh vào đây</strong>
         <span id="file-description">hoặc <span class="link-text">chọn file từ máy</span></span>
-        <input type="file" id="file" accept=".pdf,.docx">
+        <input type="file" id="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.jp2,.webp,.gif,.bmp,.tif,.tiff">
       </label>
-      <p class="limits">Tối đa 250 MiB · PDF tối đa 200 trang</p>
+      <p id="limits" class="limits">PDF, DOCX hoặc ảnh · tối đa 250 MiB · PDF tối đa 200 trang</p>
       <div class="field">
         <label for="method">Chế độ xử lý PDF</label>
         <select id="method"><option value="auto">Tự động: dùng text layer nếu có</option><option value="ocr">Ép OCR: nhận dạng lại mọi trang</option></select>
@@ -54,7 +67,7 @@
       <h1 id="empty-heading">Kiểm tra OCR tiếng Việt trên tài liệu của bạn</h1>
       <p class="lead">Chọn một file ở cột trái, hoặc mở lại một phiên trong lịch sử.</p>
       <ol class="steps">
-        <li><strong>Tải tài liệu lên</strong><span>PDF hoặc DOCX, xử lý ngay trên máy này.</span></li>
+        <li><strong>Tải tài liệu lên</strong><span>PDF, DOCX hoặc ảnh, xử lý ngay trên máy này.</span></li>
         <li><strong>Đối chiếu từng trang</strong><span>Trang gốc bên trái, vùng MinerU khoanh bên phải.</span></li>
         <li><strong>Đọc và tải kết quả</strong><span>Markdown, content JSON và ảnh crop đưa vào VietOCR.</span></li>
       </ol>

@@ -166,3 +166,24 @@ def test_pdf_preview_all_pages_and_portable_renderer(tmp_path, monkeypatch):
         assert png.size == (1600, 960)
     with pytest.raises(ValueError):
         preview(source, image, 3)
+
+
+def test_image_preview_is_single_upright_page(tmp_path):
+    source = tmp_path / 'source.jpg'
+    exif = Image.Exif()
+    exif[274] = 6  # rotate 90° CW when displayed, as phones store portrait photos
+    Image.new('RGB', (400, 200), 'white').save(source, exif=exif)
+    info = tmp_path / 'preview.json'
+    preview(source, info, None)
+    assert json.loads(info.read_text()) == {'kind': 'pdf', 'source': 'image', 'pages': 1, 'sizes': [[200, 400]]}
+    page = tmp_path / 'page.png'
+    preview(source, page, 1)
+    with Image.open(page) as png:
+        assert png.format == 'PNG' and png.size == (200, 400)
+    big = tmp_path / 'big.png'
+    Image.new('RGB', (3200, 1000), 'white').save(big)
+    preview(big, page, 1)
+    with Image.open(page) as png:
+        assert png.size == (1600, 500)
+    with pytest.raises(ValueError):
+        preview(source, page, 2)

@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .cli import SUPPORTED_SUFFIXES, sha256_file
+from .cli import IMAGE_SUFFIXES, SUPPORTED_SUFFIXES, sha256_file
 from .settings import Settings
 from .store import Conflict, Full, Store
 
@@ -206,6 +206,80 @@ def create_app(settings: Settings, *, supervise=True):
     @app.post("/v1/ocr/jobs", status_code=202)
     @app.post("/api/jobs", status_code=202, include_in_schema=False)
     async def submit(request: Request, filename: str, document_id: str = "", parse_method: str = "auto", inspection: bool = False):
+        return await accept_job(request, filename, document_id, parse_method, inspection, request.stream())
+
+    def server_path(raw: str, *, kind: str):
+        """Resolve a user-supplied server path; it must stay inside a configured root."""
+        if not settings.server_file_roots:
+            raise HTTPException(403, "Chưa bật chọn file trên server; khởi động lại với --server-files DIR hoặc OCR_ENGINE_SERVER_FILE_ROOTS.")
+        if not raw or len(raw) > 4096 or "\x00" in raw or any(ord(c) < 32 for c in raw) or not Path(raw).is_absolute():
+            raise HTTPException(400, "Đường dẫn không hợp lệ")
+        try:
+            path = Path(raw).resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(404, "Không tìm thấy đường dẫn")
+        if not any(path == root or path.is_relative_to(root) for root in settings.server_file_roots):
+            raise HTTPException(403, "Đường dẫn nằm ngoài các thư mục được phép")
+        if kind == "dir" and not path.is_dir():
+            raise HTTPException(400, "Không phải thư mục")
+        if kind == "file" and not path.is_file():
+            raise HTTPException(400, "Không phải file")
+        return path
+
+    @app.get("/api/server-files", include_in_schema=False)
+    async def server_files(path: str = ""):
+        roots = [str(root) for root in settings.server_file_roots]
+        if not roots and not path:
+            return {"enabled": False, "roots": [], "path": None, "parent": None, "entries": [], "truncated": False}
+        if not path:
+            entries = [{"name": root, "path": root, "type": "dir"} for root in roots]
+            return {"enabled": True, "roots": roots, "path": None, "parent": None, "entries": entries, "truncated": False}
+        folder = server_path(path, kind="dir")
+        entries, truncated = [], False
+        try:
+            children = sorted(os.scandir(folder), key=lambda e: e.name.casefold())
+        except PermissionError:
+            raise HTTPException(403, "Không có quyền đọc thư mục này")
+        for entry in children:
+            if entry.name.startswith("."):
+                continue
+            try:
+                is_dir = entry.is_dir()
+                suffix = Path(entry.name).suffix.lower()
+                if not is_dir and not (entry.is_file() and suffix in SUPPORTED_SUFFIXES):
+                    continue
+                info = entry.stat()
+                if entry.is_symlink():
+                    target = Path(entry.path).resolve(strict=True)
+                    if not any(target == root or target.is_relative_to(root) for root in settings.server_file_roots):
+                        continue
+            except (OSError, RuntimeError):
+                continue
+            if len(entries) >= 2000:
+                truncated = True
+                break
+            entries.append({"name": entry.name, "path": str(folder / entry.name), "type": "dir" if is_dir else "file",
+                            "size": None if is_dir else info.st_size, "modified": info.st_mtime})
+        entries.sort(key=lambda e: e["type"] != "dir")
+        parent = None if folder in settings.server_file_roots else str(folder.parent)
+        return {"enabled": True, "roots": roots, "path": str(folder), "parent": parent, "entries": entries, "truncated": truncated}
+
+    @app.post("/api/jobs/from-server", status_code=202, include_in_schema=False)
+    async def submit_server_file(request: Request, path: str, document_id: str = "", parse_method: str = "auto", inspection: bool = False):
+        source = server_path(path, kind="file")
+        if source.stat().st_size > settings.max_bytes:
+            raise HTTPException(413, "Document exceeds maximum file size")
+
+        async def chunks():
+            with source.open("rb") as stream:
+                while chunk := await asyncio.to_thread(stream.read, 1024 * 1024):
+                    yield chunk
+        try:
+            return await accept_job(request, source.name, document_id, parse_method, inspection, chunks())
+        except PermissionError:
+            raise HTTPException(403, "Không có quyền đọc file này")
+
+    async def accept_job(request: Request, filename: str, document_id: str, parse_method: str, inspection: bool, chunks):
         if health_details()["status"] != "ready":
             raise HTTPException(503, "Engine chưa sẵn sàng; kiểm tra /health/ready và worker.log")
         if not filename or len(filename) > 240 or any(c in filename for c in ("/", "\\")) or any(ord(c) < 32 for c in filename):
@@ -236,7 +310,7 @@ def create_app(settings: Settings, *, supervise=True):
             source = folder / ("source" + suffix)
             async with asyncio.timeout(300):
                 with source.open("wb") as stream:
-                    async for chunk in request.stream():
+                    async for chunk in chunks:
                         size += len(chunk)
                         if size > settings.max_bytes:
                             raise HTTPException(413, "Document exceeds maximum file size")
@@ -366,14 +440,14 @@ def create_app(settings: Settings, *, supervise=True):
     @app.get("/api/jobs/{job_id}/preview", include_in_schema=False)
     async def preview_info(job_id: str):
         job = get_job(job_id)
-        if job["suffix"] not in {".pdf", ".docx"}:
-            raise HTTPException(415, "Web source preview supports PDF and DOCX")
+        if job["suffix"] not in {".pdf", ".docx"} | IMAGE_SUFFIXES:
+            raise HTTPException(415, "Web source preview supports PDF, DOCX and images")
         return json.loads((await preview_file(job)).read_text(encoding="utf-8"))
 
     @app.get("/api/jobs/{job_id}/pages/{page}", include_in_schema=False)
     async def page_preview(job_id: str, page: int, mode: str = Query("source", pattern="^(source|layout|span)$")):
         job = get_job(job_id)
-        if job["suffix"] != ".pdf" or not 1 <= page <= settings.max_pages:
+        if job["suffix"] not in {".pdf"} | IMAGE_SUFFIXES or not 1 <= page <= settings.max_pages:
             raise HTTPException(404, "Page not found")
         info = json.loads((await preview_file(job, mode=mode)).read_text(encoding="utf-8"))
         if page > info["pages"]:

@@ -22,6 +22,8 @@ class Settings:
     startup_timeout: int = 300
     allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
     public_origin: str = ""
+    # Server-side folders the web UI may browse and submit from (empty = feature off).
+    server_file_roots: tuple[Path, ...] = ()
 
     def __post_init__(self):
         if not self.device.startswith("cuda"):
@@ -35,6 +37,13 @@ class Settings:
             origin = urlsplit(self.public_origin)
             if origin.scheme not in {"http", "https"} or not origin.netloc or origin.path or origin.query or origin.fragment or origin.username:
                 raise ValueError("OCR_ENGINE_PUBLIC_ORIGIN must be an exact http(s) origin without path")
+        roots = []
+        for root in self.server_file_roots:
+            root = Path(root)
+            if not root.is_absolute() or not root.is_dir():
+                raise ValueError(f"OCR_ENGINE_SERVER_FILE_ROOTS entry must be an existing absolute directory: {root}")
+            roots.append(root.resolve())
+        object.__setattr__(self, "server_file_roots", tuple(dict.fromkeys(roots)))
 
     @classmethod
     def from_env(cls):
@@ -49,4 +58,5 @@ class Settings:
             startup_timeout=int(os.getenv("OCR_ENGINE_STARTUP_TIMEOUT", "300")),
             allowed_hosts=tuple(s.strip() for s in os.getenv("OCR_ENGINE_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]").split(",") if s.strip()),
             public_origin=os.getenv("OCR_ENGINE_PUBLIC_ORIGIN", ""),
+            server_file_roots=tuple(Path(s.strip()) for s in os.getenv("OCR_ENGINE_SERVER_FILE_ROOTS", "").split(os.pathsep) if s.strip()),
         )

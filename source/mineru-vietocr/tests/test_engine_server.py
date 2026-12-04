@@ -6,6 +6,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -89,6 +90,58 @@ def test_validation_and_capacity(client, settings):
     assert submit(client, key="key-0").status_code == 200
     Store(settings.data).heartbeat("test", "unavailable", {})
     assert submit(client, key="not-ready").status_code == 503
+
+
+def test_server_files_disabled_by_default(client):
+    assert client.get("/api/server-files").json() == {"enabled": False, "roots": [], "path": None, "parent": None,
+                                                      "entries": [], "truncated": False}
+    assert client.get("/api/server-files", params={"path": "/"}).status_code == 403
+    response = client.post("/api/jobs/from-server", params={"path": "/etc/hostname"}, headers={"Idempotency-Key": "k"})
+    assert response.status_code == 403
+
+
+def test_server_files_browse_and_submit(settings, tmp_path):
+    root = tmp_path / "shared"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "a.txt").write_bytes("Tiếng Việt".encode())
+    (root / "notes.md").write_text("x")
+    (root / ".hidden.txt").write_text("x")
+    (root / "big.txt").write_bytes(b"x" * 33)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (root / "escape.txt").symlink_to(outside)
+    (root / "escape-dir").symlink_to(tmp_path)
+    app = create_app(replace(settings, server_file_roots=(root,)), supervise=False)
+    app.state.store.heartbeat("test", "ready", {})
+    with TestClient(app) as c:
+        top = c.get("/api/server-files").json()
+        assert top["enabled"] and top["entries"] == [{"name": str(root), "path": str(root), "type": "dir"}]
+        listing = c.get("/api/server-files", params={"path": str(root)}).json()
+        names = [(e["name"], e["type"]) for e in listing["entries"]]
+        assert names[0] == ("sub", "dir") and ("big.txt", "file") in names and "escape" not in str(names)
+        assert ".hidden.txt" not in str(names) and "notes.md" not in str(names) and listing["parent"] is None
+        assert c.get("/api/server-files", params={"path": str(root / "sub")}).json()["parent"] == str(root)
+        for bad in (str(tmp_path), str(root / ".."), str(root / "escape-dir"), "relative/path"):
+            assert c.get("/api/server-files", params={"path": bad}).status_code in {400, 403}, bad
+
+        def post(path, key="srv-1", **params):
+            return c.post("/api/jobs/from-server", params={"path": path, **params}, headers={"Idempotency-Key": key})
+        assert post(str(root / "escape.txt")).status_code == 403
+        assert post(str(root / "missing.txt")).status_code == 404
+        assert post(str(root / "sub")).status_code == 400
+        assert post(str(root / "big.txt")).status_code == 413
+        assert post(str(root / "notes.md")).status_code == 415
+        assert post(str(root / "sub" / "a.txt"), key="").status_code == 400
+        assert c.post("/api/jobs/from-server", params={"path": str(root / "sub" / "a.txt")},
+                      headers={"Idempotency-Key": "o", "Origin": "https://evil.example"}).status_code == 403
+        assert not list((settings.data / "jobs").iterdir())
+        created = post(str(root / "sub" / "a.txt"), parse_method="ocr")
+        assert created.status_code == 202
+        job = created.json()
+        assert job["filename"] == "a.txt" and job["size"] == len("Tiếng Việt".encode()) and job["parse_method"] == "ocr"
+        stored = settings.data / "jobs" / job["job_id"] / "source.txt"
+        assert stored.read_bytes() == "Tiếng Việt".encode()
+        assert post(str(root / "sub" / "a.txt"), parse_method="ocr").json()["job_id"] == job["job_id"]
 
 
 def test_claim_cancel_recovery_atomic(client, settings):
@@ -176,6 +229,10 @@ def test_settings_validation(settings):
         replace(settings, public_origin="https://ocr.example/path")
     with pytest.raises(ValueError):
         replace(settings, device="cpu")
+    with pytest.raises(ValueError):
+        replace(settings, server_file_roots=(settings.data / "missing",))
+    with pytest.raises(ValueError):
+        replace(settings, server_file_roots=(Path("relative"),))
 
 
 def test_pipeline_is_called_once_per_document(settings, monkeypatch):

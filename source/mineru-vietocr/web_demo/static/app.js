@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const labels = {queued:'Đang chờ',processing:'Đang xử lý',storing:'Hoàn thiện kết quả',completed:'Hoàn tất',failed:'Lỗi xử lý',canceled:'Đã hủy'};
-let selectedFile=null, selectedJob=null, tab='text', engineReady=false, uploading=false, current=null, pollBusy=false;
+let selectedFile=null, serverFile=null, sourceMode='local', selectedJob=null, tab='text', engineReady=false, uploading=false, current=null, pollBusy=false;
 const cache = new Map();
 let historyKey='';
 let sourceInfo=null, sourceJob=null, annotationKey='', inspectionInfo=null, cropOffset=0, cropKey='', cropLoading=false, scrollSync=false;
@@ -13,9 +13,9 @@ async function api(path, options) {
 }
 function chooseFile(file) {
   if (!file) return;
-  if (!/\.(pdf|docx)$/i.test(file.name) || file.size > 250*1024*1024 || !file.size) { $('upload-status').textContent='Chọn file PDF hoặc DOCX không rỗng, tối đa 250 MiB.'; return; }
+  if (!/\.(pdf|docx|png|jpe?g|jp2|webp|gif|bmp|tiff?)$/i.test(file.name) || file.size > 250*1024*1024 || !file.size) { $('upload-status').textContent='Chọn file PDF, DOCX hoặc ảnh không rỗng, tối đa 250 MiB.'; return; }
   selectedFile=file; $('file-title').textContent=file.name; $('file-description').textContent=`${size(file.size)} · nhấn để đổi file`; $('upload-status').textContent='';
-  $('method').disabled=/\.docx$/i.test(file.name); updateHint(); $('submit').disabled=!engineReady || uploading;
+  $('method').disabled=/\.docx$/i.test(file.name); updateHint(); syncSubmit();
 }
 function updateHint() { $('route-hint').textContent=$('method').disabled?'DOCX dùng Office native của MinerU để trích xuất nội dung; không ép OCR các ảnh nhúng.':$('method').value==='ocr'?'Nhận dạng lại các trang bằng OCR. Phù hợp để kiểm tra khả năng đọc dấu tiếng Việt.':'Tự động giữ text layer khi có; sử dụng VietOCR cho trang cần OCR.'; }
 $('method').onchange=updateHint; $('file').onchange=e=>chooseFile(e.target.files[0]);
@@ -25,7 +25,7 @@ $('dropzone').addEventListener('drop',e=>chooseFile(e.dataTransfer.files[0]));
 async function health() {
   try { const h=await (await api('/api/health')).json(); engineReady=h.status==='ready'; $('engine').className=`engine-status ${engineReady?'ready':'failed'}`; $('engine').querySelector('span').textContent=engineReady?`Sẵn sàng · ${h.gpu?.replace('NVIDIA GeForce ','') || 'GPU'}`:h.status==='checking'?'Engine đang khởi động…':'Engine chưa sẵn sàng'; $('engine-error').classList.toggle('hidden',engineReady); $('engine-error').textContent=h.error||''; }
   catch(e) {engineReady=false;$('engine').className='engine-status failed';$('engine').querySelector('span').textContent='Mất kết nối máy chủ';}
-  $('submit').disabled=!selectedFile||!engineReady||uploading;
+  syncSubmit();
 }
 async function history() {
   const list=await (await api('/api/jobs')).json(); const key=JSON.stringify(list.map(j=>[j.id,j.status]))+selectedJob;
@@ -68,7 +68,7 @@ function buildPages(target, mode){
 function renderAnnotations(){
   if(!current)return;
   const mode=$('annotation-mode').value, available=inspectionInfo?.visualizations?.includes(mode);
-  $('annotation-mode').disabled=current.suffix!=='.pdf';$('sync-scroll').disabled=current.suffix!=='.pdf';
+  const paged=sourceInfo?.kind==='pdf';$('annotation-mode').disabled=!paged;$('sync-scroll').disabled=!paged;
   if(available&&sourceInfo?.kind==='pdf'){
     const key=selectedJob+mode;if(annotationKey!==key){annotationKey=key;buildPages($('annotation-pages'),mode);if($('sync-scroll').checked){const a=$('source-viewport'),b=$('annotation-viewport');b.scrollTop=a.scrollTop/Math.max(1,a.scrollHeight-a.clientHeight)*Math.max(0,b.scrollHeight-b.clientHeight);}}
     $('annotation-message').textContent='';$('bbox-legend').classList.remove('hidden');$('annotation-download').href=`/api/jobs/${selectedJob}/visualizations/${mode}`;$('annotation-download').classList.remove('hidden');
@@ -103,7 +103,7 @@ async function refreshComparison(){
     sourceJob=id;
     try{const info=await (await api(`/api/jobs/${id}/preview`)).json();if(id!==selectedJob)return;
       sourceInfo=info;
-      if(info.kind==='pdf'){$('source-description').textContent='Cuộn liên tục toàn bộ trang gốc · không qua OCR';$('page-controls').classList.remove('hidden');$('page-jump').replaceChildren();for(let n=1;n<=info.pages;n++)$('page-jump').append(new Option(String(n),String(n)));$('page-count').textContent=`/ ${info.pages}`;$('source-message').textContent='';buildPages($('source-pages'),'source');}
+      if(info.kind==='pdf'){$('source-description').textContent=info.source==='image'?'Ảnh gốc (đã xoay theo EXIF như engine) · không qua OCR':'Cuộn liên tục toàn bộ trang gốc · không qua OCR';$('page-controls').classList.remove('hidden');$('page-jump').replaceChildren();for(let n=1;n<=info.pages;n++)$('page-jump').append(new Option(String(n),String(n)));$('page-count').textContent=`/ ${info.pages}`;$('source-message').textContent='';buildPages($('source-pages'),'source');}
       else{$('source-description').textContent='DOCX cuộn liên tục · bố cục có thể khác Word';$('source-text').textContent=info.text;$('source-text').classList.remove('hidden');$('source-message').textContent=info.truncated?'Bản xem trước văn bản giới hạn 1 triệu ký tự.':'';if(info.rich_preview){$('docx-preview').src=`/docx-viewer.html?job=${id}`;$('docx-preview').classList.remove('hidden');$('source-viewport').classList.add('hidden');}}
       renderAnnotations();
     }catch(e){if(id===selectedJob)$('source-message').textContent=e.message;}
@@ -129,8 +129,52 @@ async function refreshComparison(){
 }
 const tabButtons=[...document.querySelectorAll('[data-tab]')];
 tabButtons.forEach((b,i)=>{b.onclick=()=>{tab=b.dataset.tab;renderTab();};b.onkeydown=e=>{const step=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!step)return;e.preventDefault();const next=tabButtons[(i+step+tabButtons.length)%tabButtons.length];next.focus();next.click();};});
-$('submit').onclick=async()=>{if(!selectedFile||uploading)return;const file=selectedFile;uploading=true;$('submit').disabled=true;$('upload-status').textContent='Đang tải file lên máy chủ…';try{const key=globalThis.crypto?.randomUUID?.()||`web-${Date.now()}-${Math.random().toString(36).slice(2)}`;const job=await (await api(`/api/jobs?filename=${encodeURIComponent(file.name)}&inspection=true&parse_method=${$('method').disabled?'auto':$('method').value}`,{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream','Idempotency-Key':key}})).json();$('upload-status').textContent='Đã nhận file, đang xếp hàng xử lý.';await selectJob(job.id);}catch(e){$('upload-status').textContent=e.message;}finally{uploading=false;$('submit').disabled=!engineReady||!selectedFile;}};
+$('submit').onclick=async()=>{const fromServer=sourceMode==='server';if((fromServer?!serverFile:!selectedFile)||uploading)return;const file=selectedFile,picked=serverFile;uploading=true;syncSubmit();$('upload-status').textContent=fromServer?'Đang lấy file trên server…':'Đang tải file lên máy chủ…';try{const key=globalThis.crypto?.randomUUID?.()||`web-${Date.now()}-${Math.random().toString(36).slice(2)}`;const method=$('method').disabled?'auto':$('method').value;const request=fromServer?api(`/api/jobs/from-server?path=${encodeURIComponent(picked.path)}&inspection=true&parse_method=${method}`,{method:'POST',headers:{'Idempotency-Key':key}}):api(`/api/jobs?filename=${encodeURIComponent(file.name)}&inspection=true&parse_method=${method}`,{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream','Idempotency-Key':key}});const job=await (await request).json();$('upload-status').textContent='Đã nhận file, đang xếp hàng xử lý.';await selectJob(job.id);}catch(e){$('upload-status').textContent=e.message;}finally{uploading=false;syncSubmit();}};
 $('refresh').onclick=()=>history().catch(e=>{$('upload-status').textContent=e.message;});
 $('history-select').onchange=e=>{if(e.target.value)selectJob(e.target.value);};
 async function poll(){if(pollBusy)return;pollBusy=true;try{await health();await history();if(selectedJob)await refreshJob();}catch(e){$('upload-status').textContent=e.message;}finally{pollBusy=false;}}
 poll();setInterval(poll,2500);
+
+function syncSubmit(){ $('submit').disabled=!engineReady||uploading||!(sourceMode==='server'?serverFile:selectedFile); }
+function pickedName(){ return sourceMode==='server'?serverFile?.name||'':selectedFile?.name||''; }
+function syncMethod(){ $('method').disabled=/\.(docx|pptx|xlsx|txt)$/i.test(pickedName()); updateHint(); }
+function setSource(mode){
+  sourceMode=mode;
+  document.querySelectorAll('[data-source]').forEach(b=>{const on=b.dataset.source===mode;b.classList.toggle('active',on);b.setAttribute('aria-selected',on);b.tabIndex=on?0:-1;});
+  $('dropzone').classList.toggle('hidden',mode!=='local');$('server-browser').classList.toggle('hidden',mode!=='server');
+  $('limits').textContent=mode==='server'?'PDF, DOCX, ảnh (PNG/JPG/TIFF…), PPTX, XLSX, TXT · tối đa 250 MiB':'PDF, DOCX hoặc ảnh · tối đa 250 MiB · PDF tối đa 200 trang';
+  $('upload-status').textContent='';syncMethod();syncSubmit();
+  if(mode==='server'&&!serverLoaded)loadServer(localStorage.getItem('server-dir')||'');
+}
+document.querySelectorAll('[data-source]').forEach(b=>{b.onclick=()=>setSource(b.dataset.source);b.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();const next=sourceMode==='local'?'server':'local';setSource(next);$(`source-${next}`).focus();}};});
+let serverLoaded=false, serverDir=null;
+const icons={dir:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',file:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',up:'<path d="M12 19V5m0 0-6 6m6-6 6 6"/>'};
+function serverButton(type, name, meta, onclick){
+  const b=document.createElement('button');b.type='button';b.dataset.type=type;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.innerHTML=icons[type];
+  const label=document.createElement('span');label.className='entry-name';label.textContent=name;const small=document.createElement('small');small.textContent=meta||'';
+  b.append(svg,label,small);b.onclick=onclick;return b;
+}
+function serverNote(html){const p=document.createElement('p');p.className='server-note';p.innerHTML=html;$('server-list').replaceChildren(p);}
+async function loadServer(path){
+  let data;
+  try{data=await (await api(`/api/server-files?path=${encodeURIComponent(path)}`)).json();}
+  catch(e){if(path){localStorage.removeItem('server-dir');}serverNote('');$('server-list').firstChild.textContent=e.message;return;}
+  serverLoaded=true;
+  if(!data.enabled){$('server-path-form').classList.add('hidden');serverNote('Tính năng đang tắt. Khởi động lại server với <code>--server-files /thư/mục</code> (hoặc biến môi trường <code>OCR_ENGINE_SERVER_FILE_ROOTS</code>) để chọn file có sẵn trên server.');return;}
+  $('server-path-form').classList.remove('hidden');serverDir=data.path;$('server-path').value=data.path||'';
+  if(data.path)localStorage.setItem('server-dir',data.path);else localStorage.removeItem('server-dir');
+  const list=[];
+  if(data.path)list.push(serverButton('up','..',data.parent?'':'danh sách gốc',()=>loadServer(data.parent||'')));
+  for(const e of data.entries){
+    if(e.type==='dir'){list.push(serverButton('dir',e.name,'',()=>loadServer(e.path)));continue;}
+    const b=serverButton('file',e.name,size(e.size),()=>{serverFile=e;document.querySelectorAll('#server-list button.selected').forEach(x=>x.classList.remove('selected'));b.classList.add('selected');$('server-selected').replaceChildren('Đã chọn: ',Object.assign(document.createElement('strong'),{textContent:e.path}));$('upload-status').textContent='';syncMethod();syncSubmit();});
+    if(serverFile?.path===e.path)b.classList.add('selected');
+    list.push(b);
+  }
+  $('server-list').replaceChildren(...list);
+  if(!data.entries.length){const p=document.createElement('p');p.className='server-note';p.textContent='Không có thư mục con hoặc file được hỗ trợ.';$('server-list').append(p);}
+  if(data.truncated){const p=document.createElement('p');p.className='server-note';p.textContent='Chỉ hiển thị 2000 mục đầu tiên.';$('server-list').append(p);}
+  $('server-list').scrollTop=0;
+}
+$('server-path-form').onsubmit=e=>{e.preventDefault();loadServer($('server-path').value.trim());};
